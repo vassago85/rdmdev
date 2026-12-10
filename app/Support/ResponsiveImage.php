@@ -137,6 +137,18 @@ class ResponsiveImage
      */
     protected static function writeScaled(string $absolute, array $info, int $targetWidth, string $label): ?string
     {
+        $target = self::variantTarget($absolute, $label);
+
+        if ($target === null) {
+            return null;
+        }
+
+        // Cache hit — never touch GD. This is the hot path on every subsequent
+        // pageload once variants exist on disk.
+        if (is_file($target['path'])) {
+            return $target['url'];
+        }
+
         $source = self::load($absolute, $info['mime'] ?? '');
 
         if (! $source) {
@@ -155,7 +167,7 @@ class ResponsiveImage
         }
 
         imagecopyresampled($canvas, $source, 0, 0, 0, 0, $targetWidth, $targetHeight, $srcW, $srcH);
-        $url = self::save($canvas, $absolute, $label);
+        $url = self::writeWebp($canvas, $target);
         imagedestroy($canvas);
         imagedestroy($source);
 
@@ -167,6 +179,16 @@ class ResponsiveImage
      */
     protected static function writeCover(string $absolute, array $info, int $size, string $label): ?string
     {
+        $target = self::variantTarget($absolute, $label);
+
+        if ($target === null) {
+            return null;
+        }
+
+        if (is_file($target['path'])) {
+            return $target['url'];
+        }
+
         $source = self::load($absolute, $info['mime'] ?? '');
 
         if (! $source) {
@@ -186,7 +208,7 @@ class ResponsiveImage
         }
 
         imagecopyresampled($canvas, $source, 0, 0, $srcX, 0, $size, $size, $side, $side);
-        $url = self::save($canvas, $absolute, $label);
+        $url = self::writeWebp($canvas, $target);
         imagedestroy($canvas);
         imagedestroy($source);
 
@@ -204,7 +226,14 @@ class ResponsiveImage
         };
     }
 
-    protected static function save(\GdImage $canvas, string $sourceAbsolute, string $label): ?string
+    /**
+     * Compute where a variant should live on disk, without decoding anything.
+     * Cheap: a filemtime stat plus a sha1. Returns null only if the variants
+     * directory cannot be created.
+     *
+     * @return array{directory: string, filename: string, path: string, url: string}|null
+     */
+    protected static function variantTarget(string $sourceAbsolute, string $label): ?array
     {
         $directory = storage_path('app/public/variants');
 
@@ -212,18 +241,28 @@ class ResponsiveImage
             return null;
         }
 
-        $stamp = filemtime($sourceAbsolute) ?: 0;
+        $stamp = @filemtime($sourceAbsolute) ?: 0;
         $key = substr(sha1($sourceAbsolute.'|'.$stamp.'|'.$label), 0, 20);
         $filename = $key.'-'.$label.'.webp';
-        $target = $directory.DIRECTORY_SEPARATOR.$filename;
 
-        if (! is_file($target)) {
-            if (! function_exists('imagewebp') || ! imagewebp($canvas, $target, 82)) {
-                return null;
-            }
+        return [
+            'directory' => $directory,
+            'filename' => $filename,
+            'path' => $directory.DIRECTORY_SEPARATOR.$filename,
+            'url' => asset('storage/variants/'.$filename),
+        ];
+    }
+
+    /**
+     * @param  array{directory: string, filename: string, path: string, url: string}  $target
+     */
+    protected static function writeWebp(\GdImage $canvas, array $target): ?string
+    {
+        if (! function_exists('imagewebp') || ! imagewebp($canvas, $target['path'], 82)) {
+            return null;
         }
 
-        return asset('storage/variants/'.$filename);
+        return $target['url'];
     }
 
     /**
